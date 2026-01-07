@@ -32,7 +32,7 @@ async function updateGist(bookmarks) {
   if (!res.ok) throw new Error('Failed to update gist');
 }
 
-function renderHTML(bookmarks) {
+function renderHTML(bookmarks, authKey) {
   const manifest = {
     name: 'GhostMark',
     short_name: 'GhostMark',
@@ -44,13 +44,15 @@ function renderHTML(bookmarks) {
   const manifestDataUri = `data:application/json,${encodeURIComponent(JSON.stringify(manifest))}`;
 
   const rows = bookmarks.length === 0
-    ? '<tr><td colspan="2" style="text-align:center;color:#666;padding:40px 0;">No bookmarks yet</td></tr>'
+    ? '<tr><td colspan="3" style="text-align:center;color:#666;padding:40px 0;">No bookmarks yet</td></tr>'
     : bookmarks.map(b => {
         const date = b.date.slice(0, 10);
         const displayUrl = b.url.replace(/^https?:\/\//, '').replace(/\/$/, '');
-        return `<tr>
-          <td style="color:#888;white-space:nowrap;padding-right:24px;">${date}</td>
-          <td><a href="${b.url}" target="_blank" rel="noopener">${displayUrl}</a></td>
+        const encodedUrl = encodeURIComponent(b.url);
+        return `<tr data-url="${encodedUrl}">
+          <td class="date-cell">${date}</td>
+          <td class="link-cell"><a href="${b.url}" target="_blank" rel="noopener">${displayUrl}</a></td>
+          <td class="delete-cell"><button class="delete-btn" onclick="deleteBookmark('${encodedUrl}', this)">&times;</button></td>
         </tr>`;
       }).join('');
 
@@ -104,9 +106,14 @@ function renderHTML(bookmarks) {
       padding: 12px 0;
       border-bottom: 1px solid #222;
       font-size: 14px;
-      vertical-align: top;
+      vertical-align: middle;
     }
-    a {
+    .date-cell {
+      color: #888;
+      white-space: nowrap;
+      padding-right: 24px;
+    }
+    .link-cell a {
       color: #3b82f6;
       text-decoration: none;
       word-break: break-all;
@@ -114,8 +121,34 @@ function renderHTML(bookmarks) {
       min-height: 44px;
       line-height: 20px;
     }
-    a:hover { text-decoration: underline; }
+    .link-cell a:hover { text-decoration: underline; }
+    .delete-cell {
+      width: 32px;
+      text-align: right;
+    }
+    .delete-btn {
+      background: none;
+      border: none;
+      color: #444;
+      font-size: 18px;
+      cursor: pointer;
+      padding: 8px 12px;
+      line-height: 1;
+      border-radius: 4px;
+      transition: color 0.15s, background 0.15s;
+    }
+    .delete-btn:hover {
+      color: #ef4444;
+      background: rgba(239, 68, 68, 0.1);
+    }
+    .delete-btn:disabled {
+      opacity: 0.3;
+      cursor: not-allowed;
+    }
     tr:last-child td { border-bottom: none; }
+    tr.deleting {
+      opacity: 0.4;
+    }
   </style>
 </head>
 <body>
@@ -126,6 +159,7 @@ function renderHTML(bookmarks) {
         <tr>
           <th>Date</th>
           <th>Link</th>
+          <th></th>
         </tr>
       </thead>
       <tbody>
@@ -133,6 +167,34 @@ function renderHTML(bookmarks) {
       </tbody>
     </table>
   </div>
+  <script>
+    const authKey = '${authKey}';
+    async function deleteBookmark(encodedUrl, btn) {
+      const row = btn.closest('tr');
+      row.classList.add('deleting');
+      btn.disabled = true;
+      try {
+        const res = await fetch(window.location.pathname + '?key=' + authKey, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: decodeURIComponent(encodedUrl) })
+        });
+        if (res.ok) {
+          row.remove();
+          if (!document.querySelector('tbody tr')) {
+            document.querySelector('tbody').innerHTML =
+              '<tr><td colspan="3" style="text-align:center;color:#666;padding:40px 0;">No bookmarks yet</td></tr>';
+          }
+        } else {
+          row.classList.remove('deleting');
+          btn.disabled = false;
+        }
+      } catch (e) {
+        row.classList.remove('deleting');
+        btn.disabled = false;
+      }
+    }
+  </script>
 </body>
 </html>`;
 }
@@ -168,6 +230,24 @@ export default async function handler(req, res) {
       return res.status(200).json({ status: 'saved' });
     }
 
+    if (req.method === 'DELETE') {
+      const { url } = req.body || {};
+      if (!url) {
+        return res.status(400).json({ error: 'URL is required' });
+      }
+
+      const bookmarks = await fetchGist();
+      const index = bookmarks.findIndex(b => b.url === url);
+
+      if (index === -1) {
+        return res.status(404).json({ error: 'Bookmark not found' });
+      }
+
+      bookmarks.splice(index, 1);
+      await updateGist(bookmarks);
+      return res.status(200).json({ status: 'deleted' });
+    }
+
     // GET request
     const bookmarks = await fetchGist();
     const accept = req.headers.accept || '';
@@ -178,7 +258,7 @@ export default async function handler(req, res) {
 
     // Return HTML
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    return res.status(200).send(renderHTML(bookmarks));
+    return res.status(200).send(renderHTML(bookmarks, authKey));
   } catch (err) {
     console.error(err);
     return res.status(500).json({ error: 'Internal server error' });
